@@ -1,7 +1,7 @@
 """PDF writer (standard library only): vector paths, searchable text, images, patterns and clipping."""
 import zlib
 
-from page import Image, Path, Pattern, Text
+from page import Path, Pattern, Text
 
 MIN_LINE = 0.12  # points; a zero-width printer line is one dot wide
 BLEND = {"xor": "Difference", "and": "Darken", "or": "Lighten"}
@@ -194,7 +194,9 @@ class PdfWriter:
                         if st[key] != val:
                             out.append("%s %s" % (val, o))
                             st[key] = val
-                    ds = "[%s] %s d" % (" ".join(n2(max(v, 0)) for v in op.dash[0]), n2(op.dash[1])) if op.dash else "[] 0 d"
+                    dash = [n2(max(v, 0)) for v in op.dash[0]] if op.dash else []
+                    # a pattern of only zeros is an error in PDF
+                    ds = "[%s] %s d" % (" ".join(dash), n2(op.dash[1])) if any(v != "0" for v in dash) else "[] 0 d"
                     if st["dash"] != ds:
                         out.append(ds)
                         st["dash"] = ds
@@ -308,6 +310,3 @@ def write(pages, title=""):
     for p in pages:
         w.add(p)
     return w.bytes()
-
-
-__all__ = ["write", "PdfWriter", "Image"]

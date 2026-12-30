@@ -72,7 +72,6 @@ class GS:
         self.angle = 0.0
         self.cscale = (1.0, 1.0)
         self.cshear = (0.0, 0.0)
-        self.bold = 0.0
         self.space = 1
         self.palette = None
         self.path = []
@@ -130,6 +129,8 @@ class Reader:
                     p += s
                 elif 0xC8 <= t <= 0xCD:
                     lt = data[p]
+                    if lt & 7 > 4:   # not a whole-number type
+                        raise XLError("bad array length")
                     f, s = _T[lt & 7]
                     n = struct.unpack_from(e + f, data, p + 1)[0]
                     p += 1 + s
@@ -288,7 +289,6 @@ class Reader:
         if self.orient in (1, 3):
             w, h = h, w
         self.page = Page(w, h)
-        self.copies = a.get(49, 1)
         self.reset_gs()
         self.stack = []
 
@@ -299,7 +299,6 @@ class Reader:
 
     def end_page(self, a, b, e):
         if self.page is not None:
-            self.page.source = "PCL XL"
             self.pages.append(self.page)
             c = a.get(49, 1)
             if isinstance(c, int) and c > 1:
@@ -586,6 +585,8 @@ class Reader:
         c = a.get(101, 0)
         im["comps"] = comps
         if c == 2:
+            if b[:2] != b"\xff\xd8":
+                self.doc.damaged("a JPEG picture is damaged and can't be shown")
             im["jpeg"].append((a.get(109, 0), h, bytes(b)))
             return
         rows = []
@@ -793,7 +794,7 @@ _OPS = {
     0x77: lambda s, a, b, e: s.page_scale(a),
     0x78: _nop, 0x79: lambda s, a, b, e: setattr(s.gs, "pen", s.color(a, s.gs.pen, 5, "pen")),
     0x7A: _set("width", 75, float), 0x7B: _set("rop", 44), 0x7C: _set("stx", 45, lambda v: v == 1),
-    0x7D: _set("bold", 177, float), 0x7E: _nop, 0x7F: _set("clipeo", 84, lambda v: v == 1),
+    0x7D: _nop, 0x7E: _nop, 0x7F: _set("clipeo", 84, lambda v: v == 1),
     0x80: lambda s, a, b, e: s.path_to_clip(), 0x81: _nop, 0x92: _nop,
     0x84: Reader.close, 0x85: Reader.new_path, 0x86: lambda s, a, b, e: s.paint(s.gs.path),
     0x91: lambda s, a, b, e: s.shape(s._arc(a, "arc"), True),
@@ -856,16 +857,16 @@ Reader.path_to_clip = _path_to_clip
 Reader.scanline = _scanline
 
 
-def read(data, doc):
-    """data starts at (or a little before) the stream header."""
+def read(data, doc, start=0):
+    """start is at (or a little before) the stream header. -> (Reader, position after the session)"""
     r = Reader(doc)
-    p, e = header(data)
+    p, e = header(data, start)
     if p is None:
         raise XLError("no PCL XL header")
     if e is None:
         doc.damaged("text-form PCL XL isn't supported")
         return r, len(data)
-    line = data[data.rfind(b"\n", 0, p - 1) + 1:p]
+    line = data[max(start, data.rfind(b"\n", start, p - 1) + 1):p]
     parts = line.split(b";")
     if len(parts) >= 3:
         r.version = b".".join(x.strip() for x in parts[1:3]).decode("latin-1", "replace")

@@ -113,28 +113,25 @@ def find_ghostscript():
     return None
 
 
-def run_gs(gs, kind, body, device, out, extra=()):
-    """The job runs with -dSAFER, so it can't read or write other files."""
-    with tempfile.TemporaryDirectory() as td:
-        src = os.path.join(td, "job." + kind)
-        with open(src, "wb") as fh:
-            fh.write(body)
-        cmd = [gs, "-dSAFER", "-dBATCH", "-dNOPAUSE", "-q", "-sDEVICE=" + device, "-sOutputFile=" + out.replace("%", "%%") if "%d" not in out else "-sOutputFile=" + out]
-        try:
-            r = subprocess.run(cmd + list(extra) + [src], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
-        except (OSError, subprocess.SubprocessError) as e:
-            return "Ghostscript didn't finish (%s)" % type(e).__name__
+def run_gs(gs, kind, body, device, out, extra, td):
+    """Write out ("out.pdf" or "out-%d.png") into the empty folder td. The job runs with -dSAFER, so it can't read or write other files."""
+    src = "job." + kind
+    with open(os.path.join(td, src), "wb") as fh:
+        fh.write(body)
+    cmd = [os.path.abspath(gs), "-dSAFER", "-dBATCH", "-dNOPAUSE", "-q", "-sDEVICE=" + device, "-sOutputFile=" + out]
+    try:
+        r = subprocess.run(cmd + extra + [src], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600, cwd=td)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise prnkit.InputError("Ghostscript didn't finish (%s)" % type(e).__name__)
     if r.returncode:
-        return "Ghostscript could not read the job: " + r.stdout.decode("utf-8", "replace").strip()[:200]
-    return None
+        raise prnkit.InputError("Ghostscript could not read the job: " + r.stdout.decode("utf-8", "replace").strip()[:200])
 
 
-def external_outputs(doc, args, out_dir, stem, rec, check):
+def external_outputs(doc, args, out_dir, stem, used, rec, check):
     """PostScript and PDF jobs."""
     kind, body = doc.external
     gs = find_ghostscript()
     label = {"ps": "PostScript", "pdf": "PDF"}[kind]
-    first = None
     lim = []
     if args.pages:
         if len(args.pages) > 1:
@@ -165,24 +162,25 @@ def external_outputs(doc, args, out_dir, stem, rec, check):
         return
     for f in todo:
         if f == "pdf":
-            fn, dev, extra = stem + ".pdf", "pdfwrite", []
+            out, dev, extra = "out.pdf", "pdfwrite", []
         elif f == "txt":
-            fn, dev, extra = stem + ".txt", "txtwrite", []
+            out, dev, extra = "out.txt", "txtwrite", []
         elif f == "png":
-            fn, dev, extra = stem + "-%d.png", "png16m", ["-r%g" % args.dpi, "-dTextAlphaBits=4", "-dGraphicsAlphaBits=4"]
+            out, dev, extra = "out-%d.png", "png16m", ["-r%g" % args.dpi, "-dTextAlphaBits=4", "-dGraphicsAlphaBits=4"]
         else:
             rec["notes"].append("%s isn't available for %s jobs" % (f.upper(), label))
             continue
-        check(fn.replace("%d", "1"))
-        path = os.path.join(out_dir, fn)
-        first = run_gs(gs, kind, body, dev, path, extra + lim)
-        if first:
-            raise prnkit.InputError(first)
-        if "%d" in fn:
-            pat = re.compile(re.escape(stem) + r"-(\d+)\.png$")
-            rec["outputs"] += sorted((n for n in os.listdir(out_dir) if pat.match(n)), key=lambda n: int(pat.match(n).group(1)))
-        else:
-            rec["outputs"].append(fn)
+        with tempfile.TemporaryDirectory() as td:
+            run_gs(gs, kind, body, dev, out, extra + lim, td)
+            made = sorted((n for n in os.listdir(td) if n.startswith("out")), key=lambda n: (len(n), n))
+            start = args.pages[0][0] if args.pages else 1  # Ghostscript numbers its files from 1 whatever the first page is
+            names = [stem + ("-%d.png" % (start + i) if f == "png" else n[3:]) for i, n in enumerate(made)]
+            for fn in names:
+                check(fn)
+            for n, fn in zip(made, names):
+                shutil.copyfile(os.path.join(td, n), os.path.join(out_dir, fn))
+                used.add(os.path.splitext(fn)[0].lower())
+                rec["outputs"].append(fn)
     if kind == "ps":
         rec["notes"].append("PostScript job, converted with the Ghostscript on this computer")
 
@@ -195,11 +193,6 @@ def convert_one(name, data, args, out_dir, used, rec):
     rec["notes"] += doc.notes
     base = prnkit.safe_name(os.path.splitext(os.path.basename(name))[0], "print-job")
     ext = os.path.splitext(name)[1].lstrip(".").lower()
-    stem, i = base, 2
-    while stem.lower() in used:
-        stem = "%s-%s" % (base, ext) if i == 2 and ext else "%s-%d" % (base, i)
-        i += 1
-    used.add(stem.lower())
 
     def check(fn):
         if os.path.exists(os.path.join(out_dir, fn)) and not args.overwrite:
@@ -214,6 +207,22 @@ def convert_one(name, data, args, out_dir, used, rec):
         rec["pages"].append({"page": k, "size_mm": [round(p.w * 25.4 / 72, 1), round(p.h * 25.4 / 72, 1)], "paper": prnkit.paper_name(p.w, p.h),
                              "drawn_mm": prnkit.drawn_size(p)})
     many = len(doc.pages) > 1
+
+    def stems(s):
+        """Every name, without its ending, that this file writes as s."""
+        return {s} | ({"%s-%d" % (s, k) for k, _p in pages} if many and {"png", "svg", "dxf"} & set(args.to) else set()) | ({s + "-2"} if pages and doc.external else set())
+
+    def taken(s):
+        s = s.lower()
+        # how many pages Ghostscript makes isn't known yet
+        gs_page = re.compile(re.escape(s + ("-2" if pages else "")) + r"-\d+$") if doc.external else None
+        return bool(stems(s) & used) or bool(gs_page and any(gs_page.match(u) for u in used))
+
+    stem, i = base, 2
+    while taken(stem):
+        stem = "%s-%s" % (base, ext) if i == 2 and ext else "%s-%d" % (base, i)
+        i += 1
+    used |= stems(stem.lower())
     names = {f: [stem + ("-%d" % k if many else "") + "." + f for k, _p in pages] for f in ("png", "svg", "dxf")}
 
     def save(fn, b):
@@ -254,7 +263,7 @@ def convert_one(name, data, args, out_dir, used, rec):
             rec["notes"].append("DXF holds lines and words only; %d picture(s) or dotted letter(s) were left out" % left)
     if doc.external is not None:
         s2 = stem + ("-2" if pages else "")
-        external_outputs(doc, args, out_dir, s2, rec, check)
+        external_outputs(doc, args, out_dir, s2, used, rec, check)
     if not rec["outputs"]:
         raise prnkit.InputError("nothing was written: " + ("; ".join(n for n in rec["notes"] if n.startswith("no text") or "for a DXF" in n) or
                                 "the chosen format isn't available") + ". Try --to pdf or png")
@@ -300,12 +309,16 @@ def main(argv=None):
     while os.path.exists(report) and not args.overwrite:
         report = os.path.join(out_dir, "conversion-report-%d.csv" % k)
         k += 1
-    with open(report, "w", newline="", encoding="utf-8") as fh:
-        w = csv.writer(fh)
-        w.writerow(["file", "status", "format", "pages", "outputs", "notes"])
-        for r in records:
-            w.writerow([prnkit.csv_cell(v) for v in (r["file"], r["status"], r["format"], len(r["pages"]) or "", "; ".join(r["outputs"]),
-                                                     "; ".join(([r["reason"]] if r.get("reason") else []) + r.get("damage", []) + r["notes"]))])
+    try:
+        with open(report, "w", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh)
+            w.writerow(["file", "status", "format", "pages", "outputs", "notes"])
+            for r in records:
+                w.writerow([prnkit.csv_cell(v) for v in (r["file"], r["status"], r["format"], len(r["pages"]) or "", "; ".join(r["outputs"]),
+                                                         "; ".join(([r["reason"]] if r.get("reason") else []) + r.get("damage", []) + r["notes"]))])
+    except OSError as e:
+        print("Can't write the report: %s" % e, file=sys.stderr)
+        report = None
     ok = [r for r in records if r["status"] != "failed"]
     s = {"output_folder": out_dir, "converted": len(ok), "with_warnings": sum(r["status"] == "partial" for r in ok), "failed": len(records) - len(ok), "report": report, "files": records}
     print(json.dumps(s, indent=2, ensure_ascii=False) if args.json else markdown(s))
@@ -343,7 +356,8 @@ def markdown(s):
         out.append("- Written: %s" % shorten(r["outputs"]))
         out += ["- Warning: %s" % d for d in r.get("damage", [])]
         out += ["- Note: %s" % n for n in r["notes"]] + [""]
-    out.append("Report: `%s`" % s["report"])
+    if s["report"]:
+        out.append("Report: `%s`" % s["report"])
     return "\n".join(out)
 
 

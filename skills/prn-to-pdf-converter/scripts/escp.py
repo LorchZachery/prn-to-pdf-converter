@@ -23,7 +23,6 @@ class Reader:
         self.doc = doc
         self.pages = []
         self.page = None
-        self.kinds = set()
         self.fontnames = {"dot matrix lettering"}
         self.warned = set()
         self.paper = (595.28, 841.89) if doc.default_paper == 26 else (612.0, 792.0)
@@ -44,20 +43,16 @@ class Reader:
         self.vunit = 72.0 / 360
         self.tabs = None
         self.vtabs = []
-        self.pitch_pt = None
         self.color = BLACK
         self.set8 = (10, "U")
         self.alt = {"K": 0, "L": 1, "Y": 2, "Z": 3}
-        self.gmode = False
         self.top = 0.0
         self.tables = {}
         self.prop = False
-        self.serif = False
 
     def need(self):
         if self.page is None:
             self.page = Page(self.paper[0], self.length)
-            self.page.source = "ESC/P"
         return self.page
 
     OX, OY = 18.0, 11.0
@@ -146,7 +141,6 @@ class Reader:
             if any(any(r) for r in out):
                 h = rows * 72.0 / vdpi
                 w = n * 72.0 / dpi
-                self.kinds.add("picture")
                 # the top dot sits about 8/72 inch above the text baseline
                 self.need().add(Image((w, 0, 0, h, self.OX + self.x, self.OY + self.y - 7.0), n, rows, "mask", b"".join(out), self.color))
         self.x += n * 72.0 / dpi
@@ -156,7 +150,6 @@ class Reader:
         rows = [d[i * st:(i + 1) * st].ljust(st, b"\0") for i in range(m)]
         dh, dv = 3600.0 / (h or 10), 3600.0 / (v or 10)
         if any(any(r) for r in rows):
-            self.kinds.add("picture")
             self.need().add(Image((w * 72.0 / dh, 0, 0, m * 72.0 / dv, self.OX + self.x, self.OY + self.y - 7.0), w, m, "mask", b"".join(rows), self.color))
         self.x += w * 72.0 / dh
 

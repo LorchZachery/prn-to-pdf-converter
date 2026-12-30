@@ -5,7 +5,7 @@ import zlib
 from operator import itemgetter
 
 import jpegread
-from page import Path, Pattern, Text, flatten, map_segs, mul, scale_of
+from page import Path, Pattern, Text, flatten, map_segs, mul
 
 SS = 2
 _BITS = [bytes(255 if b & (128 >> i) else 0 for i in range(8)) for b in range(256)]
@@ -563,11 +563,12 @@ def render(page, dpi=150, max_pixels=40e6):
                 ix, iy = math.floor(x), math.floor(y)
                 qx = int((x - ix) * 4) / 4.0
                 qy = int((y - iy) * 4) / 4.0
-                gk = (id(op.font), key, a, b, c, d, qx, qy)
+                huge = abs(b) + abs(d) > H   # taller than the page: draw only the rows that show, which differ for each place
+                gk = (id(op.font), key, a, b, c, d, qx, qy, iy if huge else None)
                 rows = glyphs.get(gk)
                 if rows is None:
                     s = map_segs(g.segs, (a, b, c, d, qx, qy))
-                    rows = glyphs[gk] = spans([p for p, _ in flatten(s, 0.3)], False, -10 ** 6, 10 ** 6)
+                    rows = glyphs[gk] = spans([p for p, _ in flatten(s, 0.3)], False, *((-iy, H - iy) if huge else (-10 ** 6, 10 ** 6)))
                 rr = {yy + iy: [(p + ix, q + ix) for p, q in sp] for yy, sp in rows.items()}
                 cv.paint_rows(clip_rows(rr, clip) if clip is not None else rr, fill, op.rop)
         else:
@@ -596,6 +597,3 @@ def _down(cv, w, h):
             row[c::3] = s.to_bytes(w, "big").translate(up)
         out[y * w * 3:(y + 1) * w * 3] = row
     return bytes(out)
-
-
-__all__ = ["render", "png_bytes", "scale_of"]

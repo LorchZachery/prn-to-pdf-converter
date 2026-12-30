@@ -6,7 +6,7 @@ import struct
 import hpgl
 import symbols
 import ttf
-from page import IDENT, Image, Page, Path, Pattern, Text, apply, map_segs, mul, rect_segs
+from page import IDENT, Page, Path, Pattern, Text, apply, map_segs, mul, rect_segs
 from pclxl import draw_source, gt_tables, segments
 from rasterops import BLACK, WHITE, expand, invert, paint_ops, palette_rgb, unpack_row
 
@@ -21,7 +21,7 @@ PAPER_NAMES = {"letter": 2, "legal": 3, "a4": 26, "a3": 27, "a5": 25, "a6": 24, 
 _CMD = re.compile(rb"[\x20\r\n]*([-+]?\d*\.?\d*)[\x20\r\n]*([\x40-\x5e\x60-\x7e])")
 _MORE = re.compile(rb"\d*[vwVWym]")  # some inkjet drivers go on after a closing capital letter
 _SHADE = ((2, .02), (10, .1), (20, .18), (35, .3), (55, .5), (80, .7), (99, .92), (1e9, 1.0))
-DEFAULT_FONT = dict(sym=(8, "U"), sp=0, pitch=10.0, ht=12.0, style=0, wt=0, face=3, soft=None, symset=False)
+DEFAULT_FONT = dict(sym=(8, "U"), sp=0, pitch=10.0, ht=12.0, style=0, wt=0, face=3, soft=None)
 
 
 def shade(p):
@@ -121,7 +121,6 @@ class Reader:
         self.depth = 0
         self.overlay = None
         self.paper = doc.default_paper or 2
-        self.kinds = set()
         self.reset(True)
 
     def note(self, s):
@@ -181,9 +180,6 @@ class Reader:
         self.palstack = []
         self.pals = {}
         self.palid = self.palctl = 0
-        self.temp_ids = set()
-        self.tabbed = False
-        self.autorot = None
         self.pf = [None, None]
         self.pfa = None
         self.ps = [None, None]
@@ -234,7 +230,6 @@ class Reader:
                 return self.plot.page
             w, h = self.size()
             self.page = Page(w, h)
-            self.page.source = "PCL 5"
             if self.overlay is not None and self.depth == 0 and self.overlay in self.macros:
                 self.run_macro(self.overlay, True)
         return self.page
@@ -356,6 +351,12 @@ class Reader:
     def show(self, codes, raw=False):
         if self.ras:
             self.flush_raster()
+        i = 0
+        while i < len(codes):
+            i = self.show_run(codes, i, raw)
+
+    def show_run(self, codes, i, raw):
+        """Draw from codes[i] on -> where it stopped: the end, or just after a font switch."""
         kind, f, tab, sx, ht, fixed = self.font()
         space = self.hmi()
         if f.kind == "bitmap":
@@ -366,7 +367,6 @@ class Reader:
         items, x0 = [], self.x
         m = self.matrix()
         n = len(codes)
-        i = 0
         while i < n:
             c = codes[i]
             i += 1
@@ -381,8 +381,7 @@ class Reader:
                     self.emit(f, G, items, m, x0)
                     items = []
                     if self.control(c):
-                        self.show(codes[i:])
-                        return
+                        return i
                     m = self.matrix()
                     x0 = self.x
                     continue
@@ -421,6 +420,7 @@ class Reader:
             self.lastw = w
             self.x += w
         self.emit(f, G, items, m, x0)
+        return n
 
     def right(self):
         return self.rm if self.rm is not None else self.dims()[0]
@@ -617,7 +617,6 @@ class Reader:
         page = self.need()
         M = mul(unit, m)
         lines = h * self.crd["lines"] if self.crd else h
-        self.kinds.add("picture")
         if kind == "bits":
             t = self.color()
             draw_source(page, M, w, lines, "bits", data, self.rop, t, self.stx, None)
@@ -744,9 +743,9 @@ class Reader:
         if len(b) < 6:
             return
         self.crd = None
-        self.cid = tuple(b[:6])
+        self.cid = (b[0], b[1], b[2] or 1) + tuple(b[3:6])
         cs, pem, bpi = self.cid[:3]
-        n = 1 << min(bpi or 1, 8)
+        n = 1 << min(bpi, 8)
         self.planes = bpi if pem == 0 else 3 if pem == 2 else 1
         if pem == 2:
             n = 8
@@ -779,14 +778,12 @@ class Reader:
             ext_p, ext_h = (b[40], b[41]) if len(b) > 41 and dsz >= 42 else (0, 0)
             f.pitch = (pitch / 4.0 + ext_p / 1024.0) * 72.0 / f.dpi
             f.ht = (ht / 4.0 + ext_h / 1024.0) * 72.0 / f.dpi
-            f.baseline = struct.unpack_from(">H", b, 6)[0]
         f.sp = 1 if sp else 0
         f.sym = symbols.split_id(sym)
         f.symset = sym
         f.style = b[23] | (b[4] << 8)
         f.wt = struct.unpack_from(">b", b, 24)[0]
         f.face = b[25] | (b[26] << 8)
-        f.orient = b[12]
         self.soft[self.fid] = f
         self.doc.softfonts.append(f)
         self.cache = [None, None]
@@ -867,7 +864,6 @@ class Reader:
     def enter_gl(self, how, d, p, end):
         self.flush_raster()
         g = self.gl
-        self.kinds.add("drawing")
         if not self.plot:
             o, w, h = self.logical()
             if self.dir in (90, 270):
@@ -980,7 +976,6 @@ class Reader:
             while p < end:
                 m = _CMD.match(d, p, min(end, p + 80))
                 if not m:
-                    self.odd = getattr(self, "odd", 0) + 1
                     break
                 p = m.end()
                 v, ch = m.group(1), chr(m.group(2)[0])
@@ -1009,7 +1004,7 @@ class Reader:
                         break
                     continue
                 if pre == "%" and not grp and up in "AB":
-                    k = int(float(v or 0))
+                    k = int(float(v)) if v.strip(b"+-.") else 0
                     if up == "B":
                         p = self.enter_gl(k, d, p, end)
                         break
@@ -1065,8 +1060,6 @@ class Reader:
         f = self.fonts[which]
         f[key] = v
         f["soft"] = None
-        if key == "sym":
-            f["symset"] = True
         self.cache[which] = None
         if which == self.cur:
             self.hmi_set = None
@@ -1232,11 +1225,6 @@ def _a(name, conv=lambda v: v):
     def f(s, n, rel, data):
         setattr(s, name, conv(n))
     return f
-
-
-def _vmi(s, n):
-    if n >= 0:
-        s.vmi = n
 
 
 def _set_vmi(s, v):
@@ -1487,6 +1475,3 @@ def read(data, doc, start=0, end=None, plot=False, box=False):
     if plot:
         r.pages = hpgl.finish(r.plot, doc)
     return r, p
-
-
-__all__ = ["read", "Reader", "Image"]

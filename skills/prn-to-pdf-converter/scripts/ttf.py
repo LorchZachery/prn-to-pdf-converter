@@ -218,7 +218,6 @@ _FACES = {
 class ResidentFont:
     """One of the bundled faces, keyed by Unicode code point. slant is applied by the caller's matrix."""
     kind = "outline"
-    upright = 0.0
 
     def __init__(self, family, bold, italic):
         f = _FACES[family]

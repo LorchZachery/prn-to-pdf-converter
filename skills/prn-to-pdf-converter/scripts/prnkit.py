@@ -45,12 +45,10 @@ class Doc:
         self.copies = 1
         self.default_paper = None
         self.default_orient = 0
-        self.fitted = False
         self.escp24 = False
         self.plain_text = None
         self.external = None    # ("ps" or "pdf", bytes) when another program or no conversion is needed
         self.fonts = set()
-        self.pjl = {}
 
     def note(self, s):
         if s not in self.notes:
@@ -106,7 +104,7 @@ def _zip(path, items, bad):
     try:
         zf = zipfile.ZipFile(path)
         infos = zf.infolist()
-    except (zipfile.BadZipFile, OSError) as e:
+    except (zipfile.BadZipFile, OSError, NotImplementedError, ValueError) as e:
         bad.append((path, "damaged zip file (%s)" % e))
         return
     base = os.path.basename(path)
@@ -140,7 +138,7 @@ def not_ours(d):
     if h[:2] == b"PK":
         try:
             names = zipfile.ZipFile(io.BytesIO(d)).namelist()
-        except (zipfile.BadZipFile, OSError, ValueError):
+        except (zipfile.BadZipFile, OSError, NotImplementedError, ValueError):
             names = []
         if any(n.lower().endswith((".fdseq", ".fpage", ".fdseq/[0].piece")) for n in names) or b"FixedDocSeq" in d[:4000]:
             return "this is an XPS document (Microsoft's own print format), not a printer language. Rename it to .xps and open it with Windows' XPS Viewer or a PDF converter"
@@ -197,7 +195,7 @@ def sniff(d, p=0):
         ne += 3
     if b"\x1b" in h and (n5 or ne):
         if n5 >= ne or s.startswith((b"\x1bE", b"\x1b%", b"\x1b&", b"\x1b*r", b"\x1b*t", b"\x1b(s")):
-            odd = sum(1 for c in h if c < 32 and c not in b"\t\n\r\f\x1b\0")
+            odd = sum(1 for c in h if c < 32 and c not in b"\t\n\r\f\x1b\0\x0e\x0f")
             if len(h) > 4000 and odd > 0.04 * len(h) and n5 * 1500 < len(h) and not re.search(rb"\x1b[*(][a-z][\d.a-z]*[WVwv]", h):
                 return None   # a few codes that look right among bytes that make no sense
             return "pcl"
@@ -268,7 +266,7 @@ def use_pjl(doc, job, opts):
     doc.default_paper = opts.get("paper") or code or opts.get("fallback_paper")
     doc.default_orient = 1 if s.get("ORIENTATION", "").upper().startswith("LAND") else 0
     for k in ("COPIES", "QTY"):
-        if s.get(k, "").isdigit():
+        if s.get(k, "").isdecimal():
             doc.copies = max(doc.copies, int(s[k]))
 
 
@@ -284,10 +282,9 @@ def open_file(data, name="", **opts):
         why = not_ours(data)
         if why:
             raise InputError(why)
-    p, n, guard = 0, len(data), 0
+    p, n = 0, len(data)
     pend = None
-    while p < n and guard < 5000:
-        guard += 1
+    while p < n:   # every branch moves p forward
         if data.startswith(UEL, p):
             p += len(UEL)
             continue
@@ -360,8 +357,8 @@ def read_job(d, p, doc, job, opts):
     if kind == "xl":
         p2 = end
         try:
-            r, k = pclxl.read(d[p:], doc)
-            pages, p2 = r.pages, p + k
+            r, p2 = pclxl.read(d, doc, p)
+            pages = r.pages
             while len(pages) > 1 and not pages[-1].ops:
                 pages.pop()
             doc.fonts |= r.fontnames
@@ -389,8 +386,6 @@ def read_job(d, p, doc, job, opts):
             doc.fonts |= r.fontnames
             end = max(k, p + 1)
             job["skipped"] = dict(r.skipped)
-            for g in pages:
-                g.source = LABEL[kind]
             while len(pages) > 1 and not pages[-1].ops:
                 pages.pop()
             if pages and not any(g.ops for g in pages):

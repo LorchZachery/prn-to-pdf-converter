@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(HERE, "..", "skills", "prn-to-pdf-converter", "scripts")
@@ -99,6 +100,55 @@ class Scripts(unittest.TestCase):
         with open(os.path.join(self.out, "postscript.txt"), encoding="utf-8") as fh:
             self.assertIn("Hello PostScript", fh.read())
 
+    @unittest.skipIf(os.name == "nt", "the stand-in is a shell script")
+    def test_ghostscript_pages(self):
+        """A stand-in for Ghostscript that writes GSN pages."""
+        gs = os.path.join(self.tmp, "gs")
+        with open(gs, "w") as fh:
+            fh.write('#!/bin/sh\nfor a in "$@"; do case "$a" in -sOutputFile=*) o="${a#-sOutputFile=}";; esac; done\n'
+                     'i=1; while [ $i -le $GSN ]; do printf new > "$(printf "$o" $i)"; i=$((i+1)); done\n')
+        os.chmod(gs, 0o755)
+        self.out = os.path.join(self.tmp, "50%done")
+
+        def go(n, *args, **kw):
+            return self.convert(fx("postscript.prn"), "--to", "png", *args, env={"PATH": self.tmp + os.pathsep + os.environ["PATH"], "GSN": str(n)}, **kw)["files"][0]
+        self.assertEqual(go(3)["outputs"], ["postscript-1.png", "postscript-2.png", "postscript-3.png"])
+        self.assertEqual(go(1, "--overwrite")["outputs"], ["postscript-1.png"], "pages of an earlier run were reported")
+        os.remove(os.path.join(self.out, "postscript-1.png"))
+        with open(os.path.join(self.out, "postscript-2.png"), "w") as fh:
+            fh.write("mine")
+        self.assertIn("already exists", go(2, code=1)["reason"])
+        with open(os.path.join(self.out, "postscript-2.png")) as fh:
+            self.assertEqual(fh.read(), "mine")
+
+    def test_zip_of_a_newer_kind_does_not_stop_the_run(self):
+        z = os.path.join(self.tmp, "new.zip")
+        with zipfile.ZipFile(z, "w") as zf:
+            zf.write(fx("invoice.pcl"), "invoice.pcl")
+        with open(z, "rb") as fh:
+            b = fh.read()
+        i = b.index(b"PK\x01\x02")
+        with open(z, "wb") as fh:
+            fh.write(b[:i + 6] + b"\xb3" + b[i + 7:])     # needs zip version 17.9
+        r = self.convert(z, fx("invoice.pcl"), code=3)
+        self.assertEqual((r["converted"], r["failed"]), (1, 1))
+
+    def test_page_names_never_hit_another_input(self):
+        src = os.path.join(self.tmp, "in")
+        os.mkdir(src)
+        shutil.copy(fx("invoice.pcl"), os.path.join(src, "a.pcl"))
+        shutil.copy(fx("report-xl.prn"), os.path.join(src, "a-1.prn"))
+        r = self.convert(src, "--to", "png", "--dpi", "20", "--overwrite")
+        names = [o for f in r["files"] for o in f["outputs"]]
+        self.assertEqual(len(set(names)), 3, names)
+        r = self.convert(src, "--overwrite")
+        self.assertEqual([f["outputs"] for f in r["files"]], [["a-1.pdf"], ["a.pdf"]])
+
+    def test_report_that_cannot_be_written(self):
+        os.makedirs(os.path.join(self.out, "conversion-report.csv"))   # a folder in the way, like a file Excel holds open
+        r = self.convert(fx("invoice.pcl"), "--overwrite")
+        self.assertEqual((r["converted"], r["report"]), (1, None))
+
     def test_paper_only_fills_in_what_is_missing(self):
         size = lambda n: self.convert(fx(n), "--paper", "a4", "--overwrite")["files"][0]["pages"][0]["paper"]  # noqa: E731
         self.assertEqual(size("excel.prn"), "A4")
@@ -141,6 +191,13 @@ class Scripts(unittest.TestCase):
         self.assertIn('"thin_rectangle.pdf"', run("info.py", f).stdout)
         self.assertIn("no text to copy", self.convert(f, "--to", "txt", code=1)["files"][0]["reason"])
         self.assertIn("not counted", run("info.py", fx("postscript.prn")).stdout)
+
+    @unittest.skipUnless(shutil.which("gs"), "Ghostscript isn't installed")
+    def test_postscript_page_numbers_follow_the_range(self):
+        f = os.path.join(self.tmp, "four.ps")
+        with open(f, "w") as fh:
+            fh.write("%!PS-Adobe-3.0\n" + "72 600 moveto 99 0 rlineto stroke showpage\n" * 4)
+        self.assertEqual(self.convert(f, "--to", "png", "--pages", "3-4")["files"][0]["outputs"], ["four-3.png", "four-4.png"])
 
     def test_fixtures_are_up_to_date(self):
         run_dir = os.path.join(self.tmp, "fx")

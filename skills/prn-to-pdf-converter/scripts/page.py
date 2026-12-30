@@ -155,7 +155,6 @@ class Page:
         self.w, self.h = float(w), float(h)
         self.ops = []
         self.label = label
-        self.source = ""
 
     def add(self, op):
         self.ops.append(op)

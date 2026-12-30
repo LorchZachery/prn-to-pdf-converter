@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "skills", "prn-to-pdf-converter", "s
 sys.path.insert(0, HERE)
 import dxfout  # noqa: E402
 import make_fixtures as mk  # noqa: E402
+import pclxl  # noqa: E402
 import pdfout  # noqa: E402
 import pngout  # noqa: E402
 import prnkit  # noqa: E402
@@ -115,6 +116,14 @@ class Pcl5(unittest.TestCase):
         self.assertEqual((round(d.pages[0].w), round(d.pages[0].h)), (612, 792))
 
 
+    def test_thousands_of_font_switches(self):
+        self.assertEqual(text(E + b"E" + E + b"&l2A" + b"AB\x0eCD\x0f\r\n" * 3000 + b"\x0c" + E + b"E").count("ABCD"), 3000)
+
+    def test_every_job_of_a_long_capture_is_read(self):
+        job = b"\x1b%-12345X@PJL ENTER LANGUAGE=PCL\r\n\x1bE\x1b&l2Ahello\x0c\x1bE"
+        self.assertEqual(len(prnkit.open_file(job * 6000, "x").pages), 6000)
+
+
 class PclXl(unittest.TestCase):
     def test_both_byte_orders(self):
         for n in ("report-xl.prn", "report-xl-big.pxl"):
@@ -133,6 +142,18 @@ class PclXl(unittest.TestCase):
         left, right = px(e + a * .25, f + dd / 2), px(e + a * .75, f + dd / 2)
         self.assertGreater(left[0], 180)
         self.assertGreater(right[2], 180)
+
+    def test_damaged_jpeg_is_reported(self):
+        self.assertEqual(prnkit.open_file(mk.xl(), "x").damage, [])
+        d = prnkit.open_file(mk.xl().replace(mk.JPEG, bytes(len(mk.JPEG))), "x")
+        self.assertTrue(any("picture" in w for w in d.damage), d.damage)
+
+    def test_session_is_read_in_place(self):
+        """A capture of thousands of jobs must not be copied once per job."""
+        one = mk.xl()
+        r, end = pclxl.read(one.replace(b";2;0;", b";1;1;") + one, prnkit.Doc(), len(one))
+        self.assertEqual((len(r.pages), r.version), (1, "2.0"))
+        self.assertEqual((one + one)[end:], prnkit.UEL)
 
     def test_two_jobs_in_one_file(self):
         d = prnkit.open_file(F["two-jobs.prn"], "x")
@@ -167,6 +188,12 @@ class Plotter(unittest.TestCase):
     def test_wrong_label_origin(self):
         prnkit.open_file(b"IN;SP1;LO10;PU100,100;LBhi\x03;LO99;LBhi\x03;PD500,500;", "x")
 
+    def test_dash_of_no_length_is_a_solid_line(self):
+        b = pdfout.write(prnkit.open_file(b"IN;SP1;PU0,0;LT2,0;PD4000,0;PU;", "x").pages)
+        streams = [zlib.decompress(q) for q in re.findall(rb"/FlateDecode[^>]*>>\nstream\n(.*?)\nendstream", b, re.S)]
+        self.assertTrue(any(re.search(rb"\bS\b", q) for q in streams))
+        self.assertFalse(any(b"[0 0]" in q for q in streams), "a dash pattern of only zeros is an error in PDF")
+
     def test_very_long_plot_stays_true_size(self):
         b = b"IN;SP1;PU0,0;PD%d,0,%d,4000;PU;" % (40 * 6000, 40 * 6000)
         out = pdfout.write(prnkit.open_file(b, "x").pages)
@@ -198,6 +225,10 @@ class DotMatrixAndText(unittest.TestCase):
     def test_wide_listing_shrinks_to_landscape(self):
         d = prnkit.open_file(b"\r\n".join(b"%05d " % i + b"x" * 126 for i in range(80)), "x")
         self.assertGreater(d.pages[0].w, d.pages[0].h)
+
+    def test_very_long_lines_are_not_cut_off(self):
+        p = prnkit.open_file(b"\r\n".join([b"abcdefghi " * 100] * 5), "x").pages[0]
+        self.assertLess(max(x for o in p.ops for _k, x, _y in o.items), p.w - 30)
 
     def test_utf16(self):
         self.assertIn("Ünïcode €5", text("Ünïcode €5\r\n".encode("utf-16")))
@@ -298,6 +329,40 @@ class Damage(unittest.TestCase):
     def test_cut_file_is_reported(self):
         d = prnkit.open_file(E + b"E" + E + b"*t100R" + E + b"*r1A" + E + b"*b2W\xff\xff" + E + b"*b500W\xff", "x")
         self.assertTrue(d.damage)
+
+    def test_one_bad_number_does_not_lose_the_file(self):
+        for bad in (b"PE" + b"~" * 400 + b"\xc9\xc9;", b"PE>" + b"~" * 4 + b"\xc0\xc9\xc9;"):
+            d = prnkit.open_file(b"IN;SP1;PU0,0;PD100,100;" + bad + b"PD400,400;PU;", "x")
+            self.assertTrue(d.pages and d.damage, bad)
+        d = prnkit.open_file(b"IN;SP1;PU0,0;PD100,100;AA200,200," + b"9" * 15 + b";PU;", "x")
+        self.assertLess(len(ops(d, Path)[0].segs), 40)
+        self.assertEqual(len(pcl(E + b"*v6W\0\1\0\x08\x08\x08" + E + b"*r1A" + E + b"*b2W\xff\0" + E + b"*rC").pages), 1)
+        self.assertIn("hello", text(b"\x1b%-12345X@PJL SET COPIES=\xb2\r\n@PJL ENTER LANGUAGE=PCL\r\n\x1bEhello\x0c\x1bE"))
+
+    def test_numbers_far_out_of_range(self):
+        for b in (b"IN;SP1;PU0,0;PD1e200,1e200,5,5;CI1e300;PU;", b"IN;SP1;PU0,0;PD400,0;FT10,300;RA900,900;PU;"):
+            for p in prnkit.open_file(b, "x").pages:
+                self.assertTrue(pdfout.write([p]) and pngout.render(p, 30))
+        self.assertIn("hello", text(E + b"Ehello" + E + b"%-A\x0c" + E + b"E"))
+        for t in (b"\xc7", b"\xc5"):
+            d = prnkit.open_file(mk.xl().replace(b"\xc8\xc1", b"\xc8" + t, 1), "x")
+            self.assertTrue(any("damaged" in w for w in d.damage), d.damage)
+
+    def test_giant_letters_are_quick(self):
+        """Only the rows on the page are drawn, not the whole letter."""
+        p = pcl(E + b"E" + E + b"(s1p99999999v0s0b16602T" + b"HE" + b"\x0c" + E + b"E").pages[0]
+        real, seen = pngout.spans, []
+
+        def spy(*a):
+            r = real(*a)
+            seen.append(len(r))
+            return r
+        pngout.spans = spy
+        try:
+            pngout.render(p, 30)
+        finally:
+            pngout.spans = real
+        self.assertLessEqual(max(seen), 2 * 330)
 
     def test_missing_xl_header_parts(self):
         b = F["report-xl.prn"].replace(b"\xf8\x64", b"\xf8\x01")

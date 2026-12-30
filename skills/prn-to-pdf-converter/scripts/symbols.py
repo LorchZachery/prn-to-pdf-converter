@@ -43,8 +43,6 @@ _CODEC = {(8, "U"): "hp_roman8", (0, "E"): "hp_roman8", (0, "N"): "latin-1", (0,
           (9, "R"): "cp1251", (9, "G"): "cp1253", (12, "G"): "cp737", (10, "G"): "cp869", (8, "G"): "iso8859-7", (19, "L"): "cp1257",
           (9, "V"): "cp1256", (10, "V"): "cp864", (7, "H"): "iso8859-8", (15, "H"): "cp862", (9, "H"): "cp1255", (12, "J"): "mac_roman",
           (9, "J"): "cp1252", (1, "U"): "ascii", (8, "K"): "shift_jis"}
-NAMES = {(8, "U"): "Roman-8", (10, "U"): "PC-8", (19, "U"): "Windows Latin 1", (12, "U"): "PC-850", (0, "N"): "ISO Latin 1", (19, "M"): "Symbol", (8, "M"): "Math-8", (15, "U"): "Pi",
-         (579, "L"): "Wingdings"}
 
 
 def split_id(v):
@@ -99,7 +97,6 @@ def table(sid):
     def f(c):
         return tt[c] if c < 256 else c
     f.known = known
-    f.sid = sid
     f.graphics = t[1] == 0x263A
     _CACHE[sid] = f
     return f

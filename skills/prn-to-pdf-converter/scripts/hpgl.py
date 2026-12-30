@@ -10,10 +10,15 @@ from rasterops import BLACK, WHITE, paint_ops
 PU = 72.0 / 1016.0  # one plotter unit in points
 PENS = [WHITE, BLACK, (255, 0, 0), (0, 160, 0), (230, 200, 0), (0, 0, 255), (230, 0, 230), (0, 190, 200)]
 _NUM = re.compile(rb"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
-KNOWN = set("AA AC AD AF AH AP AR AS AT BL BP BR BZ CA CC CF CI CM CO CP CR CS CT CV DC DF DI DL DP DR DS DT DU DV EA EC EP ER ES EW FI FN FP "
-            "FR FS FT GC GM GP IM IN IP IR IV IW KY LA LB LM LO LT MC MG MT NP NR OA OC OD OE OF OG OH OI OK OL OO OP OS OT OW PA PB PC PD PE "
-            "PG PM PP PR PS PT PU PW QL RA RF RO RP RR RT SA SB SC SD SI SL SM SP SR SS ST SV TD TL TR UC UL VA VN VS WG WU XT YT".split())
-FORCED = "PA PB PC PD PE PG PM PP PR PS PT PU PW".split()
+MAX = 2.0 ** 30   # the largest number HP-GL/2 allows
+
+
+def limit(v):
+    return max(-MAX, min(MAX, v))
+
+
+def numbers(b):
+    return [limit(float(x)) for x in _NUM.findall(b)]
 
 
 class Gl:
@@ -43,7 +48,6 @@ class Gl:
         self.frame = (0.0, 0.0, w, h)
         self.base = base
         self.p1, self.p2 = (0.0, 0.0), (w, h)
-        self.rel_ip = None
 
     def reset(self):
         self.p1, self.p2 = (self.frame[0], self.frame[1]), (self.frame[2], self.frame[3])
@@ -53,7 +57,6 @@ class Gl:
         self.pen = 0 if self.alone else 1
         self.widths = {}
         self.wrel = False
-        self.lost = False
         self.defaults()
 
     def defaults(self):
@@ -77,18 +80,14 @@ class Gl:
         self.es = (0.0, 0.0)
         self.dv = 0
         self.td = 0
-        self.dvlf = 0
         self.sm = None
-        self.tr = True
         self.rop = 252
-        self.wadj = 0
         self.sfont = [dict(sym=(8, "U"), sp=0, pitch=9.0, ht=11.5, post=0, wt=0, face=48), None]
         self.sfont[1] = dict(self.sfont[0])
         self.alt = 0
         self.cf = (0, None)
         self.cr = None
         self.tick = (0.5, 0.5)
-        self.cr_line = None
         self.pmpos = None
 
     # ---------------------------------------------------------------------------- coordinates
@@ -127,7 +126,6 @@ class Gl:
     def need_page(self):
         if self.page is None:
             self.page = Page(0, 0)
-            self.page.source = "HP-GL/2" if self.alone else ""
 
     # ---------------------------------------------------------------------------- drawing
     def color(self):
@@ -294,11 +292,9 @@ class Gl:
     def poly_add(self, seg):
         cur = self.poly
         k = seg[0]
-        x, y = seg[-2:]
         if not cur:
             cur.append(("m",) + tuple(self.pmpos))
         cur.append((k,) + tuple(seg[1:]) + (self.down,))
-        self.pmlast = (x, y)
 
     def pm(self, n):
         if n == 0:
@@ -313,7 +309,6 @@ class Gl:
             if n == 1:
                 self.poly = []
                 self.pmpos = self.pos
-                self.newsub = True
             else:
                 self.poly = None
                 self.pos = self.poly_first
@@ -584,19 +579,15 @@ class Gl:
                 break
             if 65 <= c <= 90 or 97 <= c <= 122:
                 if c in (69, 101) and q > p and q + 1 < end and (48 <= d[q - 1] <= 57 or d[q - 1] == 46) and (
-                        48 <= d[q + 1] <= 57 or d[q + 1] in b"+-") and self.wants_exp(d, q, end):
+                        48 <= d[q + 1] <= 57 or d[q + 1] in b"+-"):
                     q += 2
                     continue
                 break
             q += 1
-        v = [float(x) for x in _NUM.findall(d, p, q)]
+        v = numbers(d[p:q])
         if q < end and d[q] == 59:
             q += 1
         return v, q
-
-    @staticmethod
-    def wants_exp(d, q, end):
-        return True
 
     def command(self, cmd, d, p, end):
         if cmd not in ("PU", "PD", "PA", "PR", "AA", "AR", "AT", "RT", "BZ", "BR", "PE", "CO"):
@@ -615,7 +606,10 @@ class Gl:
         if cmd == "PE":
             q = d.find(b";", p, end)
             q = end if q < 0 else q
-            self.polyline_encoded(d[p:q])
+            try:
+                self.polyline_encoded(d[p:q])
+            except (OverflowError, ValueError, IndexError):
+                self.doc.damaged("some plotter commands have missing or bad numbers (PE)")
             return q + 1
         if cmd == "DT":
             if p < end and d[p] not in b";\r\n":
@@ -648,7 +642,7 @@ class Gl:
             return end if q < 0 else q + 1
         if cmd in ("BP", "MG", "PS") and b'"' in d[p:p + 200].split(b";")[0]:
             m = re.match(rb'[^;"]*(?:"[^"]*"[^;"]*)*', d[p:end])
-            a = [float(x) for x in _NUM.findall(re.sub(rb'"[^"]*"', b"", m.group(0)))]
+            a = numbers(re.sub(rb'"[^"]*"', b"", m.group(0)))
             q = p + m.end()
             if d[q:q + 1] == b";":
                 q += 1
@@ -661,8 +655,6 @@ class Gl:
             except (IndexError, ValueError, ZeroDivisionError, OverflowError):
                 if a:
                     self.doc.damaged("some plotter commands have missing or bad numbers (%s)" % cmd)
-        elif cmd not in KNOWN:
-            self.unknown = getattr(self, "unknown", 0) + 1
         return q
 
     def pairs(self, a):
@@ -913,7 +905,7 @@ class Gl:
                 i += 1
             elif c >= 63 and c != 127:
                 f = 2.0 ** -frac
-                x, y = num() * f, num() * f
+                x, y = limit(num() * f), limit(num() * f)
                 if ab:
                     x, y = self.pt(x, y)
                 else:
@@ -952,6 +944,8 @@ class Gl:
             return
         if u[0] * u[3] < 0:
             sweep = -sweep
+        if abs(sweep) > 360:   # once round, then on to where the pen ends
+            sweep = math.copysign(360, sweep) + math.fmod(sweep, 360)
         self.curve(arc_segs(cx, cy, r * kx, r * ky, math.degrees(math.atan2(dy, dx)), sweep, False))
         self.cr_x = None
 
@@ -1084,7 +1078,7 @@ class Gl:
             sp = a[1] * abs(self.user()[0]) if len(a) > 1 else 0
             self.fill = ("hatch" if n == 3 else "cross", sp, a[2] if len(a) > 2 else 0.0)
         elif n == 10:
-            self.fill = ("shade", a[1] if len(a) > 1 else 50.0)
+            self.fill = ("shade", max(0.0, min(100.0, a[1])) if len(a) > 1 else 50.0)
         elif n == 11:
             self.fill = ("raster", int(a[1]) if len(a) > 1 else 1)
         elif n in (21, 22) and self.pcl_pattern:
@@ -1108,9 +1102,6 @@ class Gl:
             self.rf.pop(int(a[0]), None)
         else:
             self.rf = {}
-
-    def c_TR(self, a):
-        self.tr = not a or a[0] != 0
 
     def c_MC(self, a):
         self.rop = 252
@@ -1291,6 +1282,5 @@ def finish(g, doc):
             doc.note("the drawing is longer than 200 inches (5 m); a few PDF viewers show such pages smaller than they are")
         doc.note("the file names no usable sheet size, so the page was fitted around the drawing with a margin; the page size is not the drawing's size")
         p.transform((k, 0, 0, k, (m - x0) * k, (m - y0) * k), w * k, h * k)
-        doc.fitted = True
         out.append(p)
     return out

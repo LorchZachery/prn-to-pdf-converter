@@ -7,26 +7,26 @@ from rasterops import BLACK
 
 
 def decode(b):
-    """-> (text, name of the encoding)."""
+    """-> text, in the encoding the bytes look like."""
     if b[:2] in (b"\xff\xfe", b"\xfe\xff"):
-        return b.decode("utf-16", "replace").lstrip("\ufeff"), "UTF-16"
+        return b.decode("utf-16", "replace").lstrip("\ufeff")
     if b[:3] == b"\xef\xbb\xbf":
-        return b[3:].decode("utf-8", "replace"), "UTF-8"
+        return b[3:].decode("utf-8", "replace")
     try:
-        return b.decode("ascii"), "plain ASCII"
+        return b.decode("ascii")
     except UnicodeDecodeError:
         pass
     try:
-        return b.decode("utf-8"), "UTF-8"
+        return b.decode("utf-8")
     except UnicodeDecodeError:
         pass
     if boxy(b):
-        return b.decode("cp437"), "DOS (code page 437)"
+        return b.decode("cp437")
     hi = sum(1 for v in b if v > 127)
     dos = sum(b.count(bytes([v])) for v in (0x81, 0x82, 0x84, 0x85, 0x87, 0x8A, 0x94, 0x8E, 0x99, 0x9A, 0xE1))
     if dos > hi * 0.6:
-        return b.decode("cp437"), "DOS (code page 437)"
-    return b.decode("cp1252", "replace"), "Windows (Latin)"
+        return b.decode("cp437")
+    return b.decode("cp1252", "replace")
 
 
 def boxy(b):
@@ -87,7 +87,7 @@ def looks_asa(text):
 
 
 def read(data, doc, asa=None):
-    text, enc = decode(data.rstrip(b"\x1a\0"))
+    text = decode(data.rstrip(b"\x1a\0"))
     text = "".join(c for c in text if c >= " " or c in "\n\r\f\v\t\b")
     if asa is None:
         asa = looks_asa(text)
@@ -105,8 +105,10 @@ def read(data, doc, asa=None):
         pw, ph = ph, pw
     size = min(10.0, (pw - 2 * margin) / (0.6 * wide))
     if size < 4.5:
-        doc.note("the longest line has %d characters, so the text was set very small" % wide)
         size = max(size, 2.0)
+        fit = 2 * margin + 0.6 * size * wide
+        doc.note("the longest line has %d characters, so the text was set very small%s" % (wide, " on a wider page" if fit > pw + 0.01 else ""))
+        pw = max(pw, fit)
     lead = size * 1.2
     per = int((ph - 2 * margin) / lead)
     if explicit and per < tall <= 100:   # keep the file's own pages whole
@@ -120,7 +122,6 @@ def read(data, doc, asa=None):
             p.pop()
         for i in range(0, max(len(p), 1), per):
             pg = Page(pw, ph)
-            pg.source = "text"
             for j, ln in enumerate(p[i:i + per]):
                 y = margin + size * 0.85 + j * lead
                 seen = set()
@@ -140,7 +141,6 @@ def read(data, doc, asa=None):
                     pg.add(Text(f, (size, 0.0, 0.0, -size), items, BLACK))
             out.append(pg)
     doc.plain_text = "\f".join("\n".join(over(ln) for ln in p) for p in pages)
-    doc.encoding = enc
     return out
 
 
