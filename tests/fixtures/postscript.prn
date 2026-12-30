@@ -1,0 +1,5 @@
+%-12345X@PJL ENTER LANGUAGE=POSTSCRIPT
+%!PS-Adobe-3.0
+/Helvetica findfont 24 scalefont setfont 72 700 moveto (Hello PostScript) show showpage
+%%EOF
+%-12345X

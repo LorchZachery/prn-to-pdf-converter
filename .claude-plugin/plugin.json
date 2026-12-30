@@ -1,0 +1,33 @@
+{
+  "name": "prn-to-pdf-converter",
+  "version": "1.0.0",
+  "description": "PRN to PDF converter: open .prn, .pcl and .plt printer and plotter files without the printer. Reads HP PCL 5, PCL 6 (PCL XL), HP-GL/2, Epson ESC/P and plain text jobs and writes searchable PDF, PNG, SVG, DXF or text. Tested Python scripts, no upload.",
+  "author": {
+    "name": "Lorch Labs LLC",
+    "url": "https://lorchlabs.com"
+  },
+  "homepage": "https://lorchlabs.com/skills/prn-to-pdf-converter",
+  "repository": "https://github.com/LorchZachery/prn-to-pdf-converter",
+  "license": "MIT",
+  "keywords": [
+    "prn to pdf",
+    "prn to pdf converter",
+    "convert prn file to pdf",
+    "open prn file",
+    "prn file viewer",
+    "pcl to pdf",
+    "pcl to pdf converter",
+    "pcl viewer",
+    "pcl file viewer",
+    "pcl6 to pdf",
+    "plt to pdf",
+    "plt file viewer",
+    "convert plt to pdf",
+    "plt to dxf",
+    "hpgl to pdf",
+    "hpgl viewer",
+    "hpgl to dxf",
+    "print to file prn",
+    "spl file viewer"
+  ]
+}
